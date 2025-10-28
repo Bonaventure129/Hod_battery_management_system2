@@ -1,0 +1,401 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+    <title>ESP32 Monitor - GitHub Dashboard</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- UPDATED: Using Paho MQTT library (from your working sample) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.1.0/paho-mqtt.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700&display=swap');
+        :root {
+            --primary: #4a69bd; --secondary: #574b90; --bg: #f4f7f6; --card-bg: #ffffff; --text: #333; --label: #6c757d;
+            --temp: #3867d6; --volt: #f7b731; --soc: #20bf6b; --current: #e15f41; --power: #9b59b6; --switch: #20bf6b; --switch-off: #6c757d;
+            --error-color: #e74c3c;
+        }
+        body { font-family: 'Poppins', sans-serif; background-color: var(--bg); margin: 0; padding: 1.5rem; color: var(--text); }
+        .container { max-width: 1200px; margin: 0 auto; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
+        .header h1 { margin: 0; font-size: 1.8rem; color: var(--primary); }
+        .header-left { display: flex; align-items: center; gap: 1rem; }
+        .status-dot { width: 12px; height: 12px; border-radius: 50%; background-color: var(--switch-off); transition: background-color 0.3s; }
+        .status-dot.connected { background-color: var(--soc); }
+        .status-dot.error { background-color: var(--error-color); }
+        
+        .tabs { display: flex; flex-wrap: wrap; border-bottom: 2px solid #dee2e6; margin-bottom: 1.5rem; }
+        .tab-link { padding: 1rem 1.5rem; cursor: pointer; border: none; background: none; font-size: 1.1rem; font-weight: 600; color: var(--label); position: relative; }
+        .tab-link.active { color: var(--primary); }
+        .tab-link.active::after { content: ''; position: absolute; bottom: -2px; left: 0; right: 0; height: 2px; background-color: var(--primary); }
+        .tab-content { display: none; width: 100%; }
+        .tab-content.active { display: block; animation: fadeIn 0.5s; }
+        @keyframes fadeIn { from { opacity: 0; } to: { opacity: 1; } }
+
+        .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; }
+        .card { background-color: var(--card-bg); border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 1.5rem; text-align: center; }
+        .card-title { font-size: 0.9rem; font-weight: 600; color: var(--label); margin: 0 0 1rem 0; text-transform: uppercase; letter-spacing: 1px; }
+        .card-main { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-bottom: 1rem;}
+        .card-icon svg { width: 40px; height: 40px; }
+        .card-value { font-size: 2.5rem; font-weight: 700; line-height: 1; }
+        .card-unit { font-size: 1rem; font-weight: 600; color: var(--label); }
+        .card-footer { font-size: 0.8rem; color: #adb5bd; min-height: 1.2em; }
+
+        .temp .card-value, .temp .card-icon { color: var(--temp); } .volt .card-value, .volt .card-icon { color: var(--volt); }
+        .soc .card-value, .soc .card-icon { color: var(--soc); } .curr .card-value, .curr .card-icon { color: var(--current); }
+        .power .card-value, .power .card-icon { color: var(--power); }
+        
+        .relay-card { cursor: pointer; transition: transform 0.2s; }
+        .relay-card:active { transform: scale(0.98); }
+        .relay-state { width: 100px; height: 100px; border-radius: 50%; margin: 0.5rem auto; display: flex; align-items: center; justify-content: center; transition: all 0.3s; }
+        .relay-state svg { color: white; width: 48px; height: 48px; }
+        .relay-on .relay-state { background-color: var(--switch); box-shadow: 0 0 15px var(--switch); }
+        .relay-off .relay-state { background-color: var(--switch-off); }
+        .relay-status { font-weight: 600; margin-top: 1rem; font-size: 1.1rem; }
+        .relay-on .relay-status { color: var(--switch); } .relay-off .relay-status { color: var(--switch-off); }
+
+        .map-container { width: 100%; height: 60vh; border: none; border-radius: 8px; background-color: #e9ecef; display: flex; align-items: center; justify-content: center; color: var(--label); }
+        .map-container iframe { width: 100%; height: 100%; border: none; border-radius: 8px; }
+
+        .settings-grid { display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+        .settings-card { background-color: var(--card-bg); border-radius: 12px; padding: 2rem; }
+        .settings-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; color: var(--primary); }
+        .settings-header svg { width: 28px; height: 28px; }
+        .form-group { margin-bottom: 1.5rem; }
+        .form-group label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
+        .form-group input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; }
+        .form-group small { font-size: 0.8rem; color: var(--label); }
+        .btn-save { background-color: var(--primary); color: white; padding: 12px 20px; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; }
+        .main-footer { text-align: center; margin-top: 2rem; color: var(--label); font-size: 0.9rem; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="header-left">
+                <h1>Remote Monitor</h1>
+                <div id="mqtt-status-dot" class="status-dot" title="MQTT Connection Status"></div>
+            </div>
+        </div>
+        <div class="tabs">
+            <button class="tab-link active" onclick="openTab(event, 'Dashboard')">Dashboard</button>
+            <button class="tab-link" onclick="openTab(event, 'Map')">Map</button>
+            <button class="tab-link" onclick="openTab(event, 'MQTT')">MQTT Settings</button>
+        </div>
+
+        <div id="Dashboard" class="tab-content active">
+            <div class="dashboard-grid">
+                <div class="card temp"><div class="card-title">Temperature</div><div class="card-main"><div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg></div><div><span id="temp" class="card-value">...</span><span class="card-unit">°C</span></div></div><div class="card-footer" id="time-footer">Waiting for data...</div></div>
+                <div class="card volt"><div class="card-title">Battery Voltage</div><div class="card-main"><div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div><div><span id="v1" class="card-value">...</span><span class="card-unit">V</span></div></div><div class="card-footer">8S LiFePO4</div></div>
+                <div class="card soc"><div class="card-title">Battery SOC</div><div class="card-main"><div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M21 12h-2"/></svg></div><div><span id="soc1" class="card-value">...</span><span class="card-unit">%</span></div></div><div class="card-footer">State of Charge</div></div>
+                <div class="card curr"><div class="card-title">Battery Current</div><div class="card-main"><div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20"/></svg></div><div><span id="c1" class="card-value">...</span><span class="card-unit">A</span></div></div><div class="card-footer">Amperage</div></div>
+                <div class="card power"><div class="card-title">Battery Power</div><div class="card-main"><div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg></div><div><span id="p1" class="card-value">...</span><span class="card-unit">W</span></div></div><div class="card-footer">Calculated (V * A)</div></div>
+                <div id="relay-card" class="card relay-card"><div class="card-title">Relay Control</div><div class="relay-state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"></line></svg></div><div id="relay-status" class="relay-status">...</div></div>
+            </div>
+        </div>
+
+        <div id="Map" class="tab-content">
+            <div id="map-container" class="map-container">
+                <span>Waiting for GPS data via MQTT...</span>
+            </div>
+        </div>
+
+        <div id="MQTT" class="tab-content">
+            <form id="mqtt-form">
+                <div class="settings-grid" style="grid-template-columns: 1fr;">
+                     <div class="settings-card">
+                        <div class="settings-header"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M2 8c0-2.2.7-4.3 2-6"></path><path d="M22 8c0-2.2-.7-4.3-2-6"></path></svg><h2>MQTT Configuration</h2></div>
+                        <p id="mqtt-status-message" style="font-weight: 600; color: var(--label);">Please enter your broker details and connect.</p>
+                        <div class="form-group"><label for="mqtt_broker">Broker Hostname</label><input type="text" id="mqtt_broker" name="mqtt_broker" placeholder="e.g., broker.hivemq.com" required><small>Do not include ws:// or wss://</small></div>
+                        <div class="form-group"><label for="mqtt_port">WebSocket Port</label><input type="text" id="mqtt_port" name="mqtt_port" placeholder="e.g., 8884" required><small>Use `8884` for secure `wss://` (default). Use `9001` for insecure `ws://`.</small></div>
+                        <div class="form-group"><label for="mqtt_device">Device Name (Topic)</label><input type="text" id="mqtt_device" name="mqtt_device" placeholder="e.g., esp32-monitor" required><small>Subscribes to `[Device Name]/data`</small></div>
+                        <div class="form-group"><label for="mqtt_user">Username (Optional)</label><input type="text" id="mqtt_user" name="mqtt_user"></div>
+                        <div class="form-group"><label for="mqtt_pass">Password (Optional)</label><input type="password" id="mqtt_pass" name="mqtt_pass"></div>
+                        <button type="submit" class="btn-save">Save & Connect</button>
+                     </div>
+                </div>
+            </form>
+        </div>
+
+        <footer class="main-footer">Standalone MQTT Dashboard</footer>
+    </div>
+
+    <script>
+        // --- Globals ---
+        const mqttSettings = {
+            brokerHost: '',
+            port: 0,
+            user: '',
+            pass: '',
+            device: ''
+        };
+        let mqttClient = null;
+        let currentRelayState = false;
+
+        // --- DOM Elements ---
+        let tempSpan, v1Span, soc1Span, c1Span, p1Span, timeFooter;
+        let relayCard, relayStatus;
+        let mapContainer;
+        let mqttForm, mqttBrokerInput, mqttPortInput, mqttDeviceInput, mqttUserInput, mqttPassInput;
+        let mqttStatusDot, mqttStatusMsg;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            // --- Get Dashboard Elements ---
+            tempSpan = document.getElementById('temp');
+            v1Span = document.getElementById('v1');
+            soc1Span = document.getElementById('soc1');
+            c1Span = document.getElementById('c1');
+            p1Span = document.getElementById('p1');
+            timeFooter = document.getElementById('time-footer');
+            relayCard = document.getElementById('relay-card');
+            relayStatus = document.getElementById('relay-status');
+            mapContainer = document.getElementById('map-container');
+            
+            // --- Get MQTT Form Elements ---
+            mqttForm = document.getElementById('mqtt-form');
+            mqttBrokerInput = document.getElementById('mqtt_broker');
+            mqttPortInput = document.getElementById('mqtt_port');
+            mqttDeviceInput = document.getElementById('mqtt_device');
+            mqttUserInput = document.getElementById('mqtt_user');
+            mqttPassInput = document.getElementById('mqtt_pass');
+            mqttStatusDot = document.getElementById('mqtt-status-dot');
+            mqttStatusMsg = document.getElementById('mqtt-status-message');
+
+            // --- Wire up events ---
+            mqttForm.addEventListener('submit', saveSettingsAndConnect);
+            relayCard.addEventListener('click', toggleRelay);
+
+            // --- Load settings and auto-connect ---
+            loadSettings();
+            if (mqttSettings.brokerHost && mqttSettings.device) {
+                connectMqtt();
+            }
+        });
+
+        function openTab(evt, tabName) {
+            let i, tabcontent, tablinks;
+            tabcontent = document.getElementsByClassName("tab-content");
+            for (i = 0; i < tabcontent.length; i++) { tabcontent[i].style.display = "none"; }
+            tablinks = document.getElementsByClassName("tab-link");
+            for (i = 0; i < tablinks.length; i++) { tablinks[i].className = tablinks[i].className.replace(" active", ""); }
+            document.getElementById(tabName).style.display = "block";
+            evt.currentTarget.className += " active";
+        }
+
+        function loadSettings() {
+            // --- UPDATED: Provide public SECURE HiveMQ defaults using Paho port 8884 ---
+            mqttSettings.brokerHost = localStorage.getItem('mqtt_broker') || 'broker.hivemq.com';
+            mqttSettings.port = parseInt(localStorage.getItem('mqtt_port') || '8884', 10);
+            mqttSettings.user = localStorage.getItem('mqtt_user') || '';
+            mqttSettings.pass = localStorage.getItem('mqtt_pass') || '';
+            mqttSettings.device = localStorage.getItem('mqtt_device') || 'esp32-monitor';
+
+            mqttBrokerInput.value = mqttSettings.brokerHost;
+            mqttPortInput.value = mqttSettings.port;
+            mqttDeviceInput.value = mqttSettings.device;
+            mqttUserInput.value = mqttSettings.user;
+            // Password is not re-populated for security
+        }
+
+        function saveSettingsAndConnect(e) {
+            e.preventDefault();
+            
+            // Save to localStorage
+            localStorage.setItem('mqtt_broker', mqttBrokerInput.value);
+            localStorage.setItem('mqtt_port', mqttPortInput.value);
+            localStorage.setItem('mqtt_device', mqttDeviceInput.value);
+            localStorage.setItem('mqtt_user', mqttUserInput.value);
+            localStorage.setItem('mqtt_pass', mqttPassInput.value);
+
+            // Reload global settings
+            loadSettings();
+
+            // Disconnect if already connected
+            if (mqttClient && mqttClient.isConnected()) {
+                try {
+                    mqttClient.disconnect();
+                } catch (err) {
+                    console.error("Error during disconnect:", err);
+                }
+            }
+
+            // Connect with new settings
+            connectMqtt();
+        }
+
+        function connectMqtt() {
+            if (!mqttSettings.brokerHost || !mqttSettings.port || !mqttSettings.device) {
+                mqttStatusMsg.innerText = "Please fill in Broker, Port, and Device Name.";
+                mqttStatusMsg.style.color = "var(--error-color)";
+                return;
+            }
+
+            mqttStatusMsg.innerText = `Connecting to ${mqttSettings.brokerHost}:${mqttSettings.port}...`;
+            mqttStatusMsg.style.color = "var(--label)";
+            mqttStatusDot.classList.remove('connected', 'error');
+
+            const clientId = 'github-monitor-' + Math.random().toString(16).substr(2, 8);
+            
+            try {
+                mqttClient = new Paho.Client(mqttSettings.brokerHost, mqttSettings.port, clientId);
+            } catch (error) {
+                console.error("Paho client creation error:", error);
+                mqttStatusMsg.innerText = "Connection failed. Check Broker/Port.";
+                mqttStatusMsg.style.color = "var(--error-color)";
+                mqttStatusDot.classList.add('error');
+                return;
+            }
+
+            // --- Set Paho Event Handlers ---
+            mqttClient.onConnectionLost = onConnectionLost;
+            mqttClient.onMessageArrived = onMessageArrived;
+            
+            const options = {
+                timeout: 5,
+                useSSL: mqttSettings.port === 8884 || mqttSettings.port === 8883, // Use SSL on common secure ports
+                onSuccess: onConnect,
+                onFailure: (response) => {
+                    console.error('MQTT Connection Failed:', response.errorMessage);
+                    mqttStatusMsg.innerText = `Connection Failed: ${response.errorMessage}. Check port/firewall.`;
+                    mqttStatusMsg.style.color = "var(--error-color)";
+                    mqttStatusDot.classList.add('error');
+                }
+            };
+
+            // --- FIX: Only add user/pass to options if they are not empty strings ---
+            // This prevents the "Invalid type undefined for userName" error
+            if (mqttSettings.user && mqttSettings.user.length > 0) {
+                options.userName = mqttSettings.user;
+            }
+            if (mqttSettings.pass && mqttSettings.pass.length > 0) {
+                options.password = mqttSettings.pass;
+            }
+            
+            // --- Connect ---
+            try {
+                mqttClient.connect(options);
+            } catch (error) {
+                console.error("MQTT connect error:", error);
+                mqttStatusMsg.innerText = "Connection failed. Check URL/Port.";
+                mqttStatusMsg.style.color = "var(--error-color)";
+                mqttStatusDot.classList.add('error');
+            }
+        }
+        
+        function onConnect() {
+            console.log('MQTT Connected!');
+            mqttStatusDot.classList.add('connected');
+            mqttStatusMsg.innerText = "Connected!";
+            mqttStatusMsg.style.color = "var(--soc)";
+
+            // Subscribe to data topic
+            const dataTopic = `${mqttSettings.device}/data`;
+            try {
+                mqttClient.subscribe(dataTopic);
+                console.log(`Subscribed to ${dataTopic}`);
+            } catch (err) {
+                console.error(`Subscription to ${dataTopic} failed:`, err);
+                mqttStatusMsg.innerText = "Connected, but data subscribe failed.";
+                mqttStatusDot.classList.add('error');
+            }
+            
+            // Subscribe to relay status topic
+            const relayStatusTopic = `${mqttSettings.device}/relay`;
+             try {
+                mqttClient.subscribe(relayStatusTopic);
+                console.log(`Subscribed to ${relayStatusTopic}`);
+            } catch (err) {
+                 console.error(`Subscription to ${relayStatusTopic} failed:`, err);
+            }
+        }
+        
+        function onConnectionLost(responseObject) {
+            console.log('MQTT Disconnected:', responseObject.errorMessage);
+            mqttStatusMsg.innerText = "Disconnected. Will try to reconnect.";
+            mqttStatusMsg.style.color = "var(--label)";
+            mqttStatusDot.classList.remove('connected', 'error');
+            // Paho does not auto-reconnect by default, user must re-submit
+        }
+
+        function onMessageArrived(message) {
+            const topic = message.destinationName;
+            const payload = message.payloadString;
+            
+            const dataTopic = `${mqttSettings.device}/data`;
+            const relayStatusTopic = `${mqttSettings.device}/relay`;
+            
+            if (topic === dataTopic) {
+                try {
+                    const data = JSON.parse(payload);
+                    updateDashboard(data);
+                } catch (e) {
+                    console.error("Failed to parse MQTT JSON:", e);
+                }
+            } else if (topic === relayStatusTopic) {
+                try {
+                    const isOn = (payload === '1');
+                    updateRelayUI(isOn);
+                } catch (e) {
+                    console.error("Failed to parse relay status:", e);
+                }
+            }
+        }
+
+        function toggleRelay() {
+            if (!mqttClient || !mqttClient.isConnected()) {
+                alert("Not connected to MQTT broker. Cannot send command.");
+                return;
+            }
+
+            const newState = !currentRelayState;
+            const topic = `${mqttSettings.device}/relay/set`;
+            const payload = newState ? '1' : '0';
+
+            console.log(`Publishing to ${topic}: ${payload}`);
+            
+            try {
+                const message = new Paho.Message(payload);
+                message.destinationName = topic;
+                mqttClient.send(message);
+            } catch (err) {
+                console.error("Failed to publish:", err);
+            }
+            
+            // Optimistically update UI
+            updateRelayUI(newState);
+        }
+
+        function updateRelayUI(isOn) {
+            currentRelayState = isOn;
+            relayStatus.innerText = isOn ? 'ON' : 'OFF';
+            if (isOn) {
+                relayCard.classList.remove('relay-off');
+                relayCard.classList.add('relay-on');
+            } else {
+                relayCard.classList.remove('relay-on');
+                relayCard.classList.add('relay-off');
+            }
+        }
+
+        function updateDashboard(data) {
+            if (!data) return;
+
+            tempSpan.innerText = (data.temp || 0).toFixed(2);
+            v1Span.innerText = (data.voltage || 0).toFixed(2);
+            soc1Span.innerText = (data.soc || 0).toFixed(0);
+            c1Span.innerText = (data.current || 0).toFixed(2);
+            p1Span.innerText = (data.power || 0).toFixed(1);
+            
+            timeFooter.innerText = 'Last Updated: ' + new Date().toLocaleTimeString();
+            
+            updateRelayUI(data.relay);
+
+            if (data.lat && data.lng && data.lat !== 0) {
+                mapContainer.innerHTML = `<iframe src='https://maps.google.com/maps?q=${data.lat},${data.lng}&z=15&output=embed'></iframe>`;
+            } else {
+                mapContainer.innerHTML = `<span>Last known location not available or invalid.</span>`;
+            }
+        }
+    </script>
+</body>
+</html>
+
+
+
